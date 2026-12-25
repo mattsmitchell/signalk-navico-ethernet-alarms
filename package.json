@@ -1,0 +1,39 @@
+{
+  "name": "signalk-navico-ethernet-alarms",
+  "version": "0.1.0",
+  "description": "Receive B&G, Simrad and Lowrance GoFree alarm events over Ethernet into Signal K (not NMEA 2000).",
+  "main": "index.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "signalk-node-server-plugin",
+    "signalk",
+    "navico",
+    "gofree",
+    "ethernet",
+    "alarm"
+  ],
+  "author": "svSugarShack",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mattsmitchell/signalk-navico-ethernet-alarms.git"
+  },
+  "signalk": {
+    "displayName": "Navico Ethernet Alarms"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  }
+}
