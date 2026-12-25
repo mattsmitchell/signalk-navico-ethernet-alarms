@@ -4,7 +4,7 @@ A read-only Signal K plugin for chartplotter alarms delivered over the Navico
 GoFree **Ethernet** WebSocket interface. It does not decode NMEA 2000 PGNs or
 NMEA 0183 sentences, and does not require a separate NMEA gateway.
 
-The first version is based on live GoFree alarm events observed on a B&G Zeus3:
+The plugin is based on live GoFree alarm events observed on a B&G Zeus3:
 Radar zone 2 and No GPS fix, including acknowledgement. Other B&G, Simrad and
 Lowrance devices offering the same GoFree service may work; compatibility has
 not yet been verified across models or firmware versions. Raymarine's Ethernet
@@ -95,33 +95,38 @@ Example activation (illustrative device and identifiers):
 | event | activate, deactivate, acknowledge or silence. |
 | message | The MFD's alarm text, not an alarm-specific hardcoded lookup. If unavailable, use the last known text or a generic fallback. |
 | severity | Raw GoFree numeric severity, or null if unknown. Do not assume a mapping to Signal K notification levels. |
-| active | Last observed condition: true for activation, false for deactivation, null if unknown. Acknowledgement and silence do not assert clearance. |
+| active | Last observed state: true for activation, false for deactivation, null if unknown. This is not a reliable current-condition snapshot: some alarms clear on the MFD without a GoFree clear event. Acknowledgement and silence do not assert clearance. |
 | receivedAt | Signal K host receive time in UTC; the delta also uses this timestamp. |
 | device | The connected MFD, when metadata is available. |
 
-### Alarm lifecycle and duplicate suppression
+### Alarm lifecycle and event delivery
 
-The plugin keeps a bounded in-memory state by alarm ID and instance, not
-one Signal K path per alarm:
+The plugin keeps a bounded in-memory state by alarm ID and instance for
+metadata and the last observed activation, not one Signal K path per alarm.
 
 | GoFree event ID | Event | Announcement behaviour |
 | --- | --- | --- |
-| 1 | activate | Announce once for an accepted activation. Suppress identical repeats while latched. |
-| 2 | deactivate | Reset the announcement latch; do not speak. |
-| 3 | acknowledge | Reset the announcement latch without assuming the alarm has cleared; do not speak. |
-| 4 | silence | Do not reset the latch or assume the alarm has cleared; do not speak. |
+| 1 | activate | Announce every received activation, with a fresh event ID and occurrence ID. |
+| 2 | deactivate | Do not speak; record the observed clearance. |
+| 3 | acknowledge | Do not speak; do not assume the alarm has cleared. |
+| 4 | silence | Do not speak; do not assume the alarm has cleared. |
 
-A subsequent explicit activation after acknowledgement or deactivation can
-be announced again, even when it carries the same alarm ID and instance.
-Changed text or severity on an activation is accepted. IDs 1 and 3 have
-been observed on the Zeus3; the other lifecycle events still need an onboard
-test. The bounded cache retains up to 2048 alarm keys.
+**Changed in v0.1.1:** onboard testing showed five separate radar-zone
+activations on the same alarm ID and instance with no corresponding GoFree
+clear or acknowledgement events. The v0.1.0 activation latch incorrectly
+suppressed four of those alarms. Every valid event is now forwarded, even if
+its contents match the preceding message, and each activation gets new
+identifiers. A single MFD connection avoids synchronized multi-display
+duplicates. GoFree carries no upstream occurrence ID in the observed payloads,
+so if the MFD sends the same activation repeatedly or replays it on
+reconnection, those messages may be announced again. This is intentionally
+preferred to suppressing a genuine new alarm. Downstream consumers may
+deduplicate repeated deliveries of the exact same published event ID.
 
-Short reconnects retain the cache. After an outage of at least 60 seconds,
-the latch is rearmed because intervening alarm events may have been missed.
-This deliberately permits a fresh activation to be announced, including a
-possible replay. No clearance is fabricated on disconnect. The cache is not
-restored when the plugin or server restarts.
+IDs 1 and 3 have been observed on the Zeus3; the other lifecycle events still
+need an onboard test. The bounded cache retains up to 2048 alarm keys for
+metadata and last-observed state. No clearance is fabricated on disconnect;
+the cache is not restored when the plugin or server restarts.
 
 ## Node-RED / voice announcements
 
@@ -150,7 +155,7 @@ msg.payload = e.message;
 return msg;
 ```
 
-This example speaks only accepted activation events. It does not speak
+This example speaks only activation events (once per published event ID). It does not speak
 acknowledgements, clears or silence events; a subsequent new activation
 of the same alarm has a different event ID and is eligible for speech.
 Use your announcement service's existing queue/serialization so simultaneous
@@ -165,7 +170,7 @@ npm test
 ```
 
 Tests include the observed alarm payloads, independent alarm instances,
-acknowledgement/re-activation, bounded state, discovery parsing and
+acknowledgement/re-activation, repeated radar activations without clear events, bounded state, discovery parsing and
 selection, and a local mock GoFree WebSocket server for heartbeat,
 disconnect, re-registration and Signal K delta publication.
 

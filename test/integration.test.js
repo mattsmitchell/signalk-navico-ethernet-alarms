@@ -28,7 +28,7 @@ async function closeServer(s) {
   await new Promise(resolve => s.close(resolve));
 }
 
-test('plugin emits every accepted event on one path; no heartbeat or duplicate leakage', async () => {
+test('plugin emits every event on one path without heartbeat leakage', async () => {
   const s = await server();
   const requests = [], deltas = [], statuses = [];
   const plugin = createPlugin({ handleMessage(id, delta) { deltas.push({ id, delta }); },
@@ -45,7 +45,7 @@ test('plugin emits every accepted event on one path; no heartbeat or duplicate l
     assert.equal(plugin.id, 'signalk-navico-ethernet-alarms');
     assert.equal(plugin.schema().properties.host.default, '');
     plugin.start({ host: '127.0.0.1', port: s.address().port });
-    await waitFor(() => deltas.length === 4 && requests.length >= 2);
+    await waitFor(() => deltas.length === 5 && requests.length >= 2);
     assert.deepEqual(requests[0], { EventReg: [1, 2, 3, 4] });
     assert.deepEqual(requests[1], { DataReq: [{ id: 46, repeat: false }] });
     const values = deltas.map(d => {
@@ -54,9 +54,9 @@ test('plugin emits every accepted event on one path; no heartbeat or duplicate l
       assert.equal(d.delta.updates[0].values[0].path, createPlugin.PATH);
       return d.delta.updates[0].values[0].value;
     });
-    assert.deepEqual(values.map(v => v.event), ['activate', 'activate', 'acknowledge', 'activate']);
-    assert.deepEqual(values.map(v => v.alarmId), [41, 115, 41, 41]);
-    assert.equal(new Set(values.map(v => v.eventId)).size, 4);
+    assert.deepEqual(values.map(v => v.event), ['activate', 'activate', 'activate', 'acknowledge', 'activate']);
+    assert.deepEqual(values.map(v => v.alarmId), [41, 115, 41, 41, 41]);
+    assert.equal(new Set(values.map(v => v.eventId)).size, 5);
     assert.ok(statuses.some(s => s.startsWith('Listening')));
   } finally {
     await plugin.stop();
@@ -64,7 +64,36 @@ test('plugin emits every accepted event on one path; no heartbeat or duplicate l
   }
 });
 
-test('reconnects and resubscribes while retaining duplicate suppression on short outages', async () => {
+test('five radar activations without clear events reach Signal K as five distinct deltas', async () => {
+  const s = await server();
+  const deltas = [];
+  const plugin = createPlugin({ handleMessage(id, delta) { deltas.push(delta); },
+    setPluginStatus() {}, debug() {} });
+  s.on('connection', ws => ws.on('message', raw => {
+    const msg = JSON.parse(raw.toString());
+    if (msg.EventReg) {
+      ws.send(JSON.stringify({ EventSet: [RADAR] }));
+      ws.send(JSON.stringify({ EventSet: [RADAR] }));
+      ws.send(JSON.stringify({ EventSet: [RADAR, RADAR] }));
+      ws.send(JSON.stringify({ EventSet: [RADAR] }));
+    }
+    if (msg.DataReq) ws.send(JSON.stringify({ Data: [] }));
+  }));
+  try {
+    plugin.start({ host: '127.0.0.1', port: s.address().port });
+    await waitFor(() => deltas.length >= 5);
+    const v = deltas.map(d => d.updates[0].values[0]);
+    assert.equal(v.length, 5);
+    assert.ok(v.every(x => x.path === createPlugin.PATH && x.value.event === 'activate'));
+    assert.equal(new Set(v.map(x => x.value.eventId)).size, 5);
+    assert.equal(new Set(v.map(x => x.value.occurrenceId)).size, 5);
+  } finally {
+    await plugin.stop();
+    await closeServer(s);
+  }
+});
+
+test('reconnects and resubscribes, delivering fresh activations even without a prior clear', async () => {
   const s = await server();
   let connections = 0, heartbeats = 0;
   const events = [];
@@ -87,8 +116,8 @@ test('reconnects and resubscribes while retaining duplicate suppression on short
     onEvent: e => events.push(e), retryMs: 10, heartbeatMs: 25, timeoutMs: 100 });
   try {
     mon.start();
-    await waitFor(() => connections === 2 && events.length === 3 && heartbeats >= 5);
-    assert.deepEqual(events.map(e => e.event), ['activate', 'acknowledge', 'activate']);
+    await waitFor(() => connections === 2 && events.length === 4 && heartbeats >= 5);
+    assert.deepEqual(events.map(e => e.event), ['activate', 'activate', 'acknowledge', 'activate']);
     assert.equal(connections, 2);
     await mon.stop();
     await sleep(50);

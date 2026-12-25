@@ -25,12 +25,12 @@ test('preserves captured alarm ID, instance, text and numeric severity', () => {
   assert.ok(e.occurrenceId);
 });
 
-test('suppresses repeated activation while preserving independent simultaneous alarms', () => {
+test('delivers repeated activations and independent simultaneous alarms', () => {
   const t = new AlarmTracker();
   assert.ok(event(t, radar));
   assert.ok(event(t, gps));
-  assert.equal(event(t, radar), null);
-  assert.equal(event(t, gps), null);
+  assert.ok(event(t, radar));
+  assert.ok(event(t, gps));
   assert.ok(event(t, { ...radar, alarmInstance: 2 }));
 });
 
@@ -41,22 +41,24 @@ test('ack does not falsely clear, but allows subsequent activation', () => {
   assert.equal(ack.event, 'acknowledge');
   assert.equal(ack.active, true);
   assert.equal(ack.occurrenceId, a.occurrenceId);
-  assert.equal(event(t, { ...gps, id: 3 }), null);
+  assert.equal(event(t, { ...gps, id: 3 }).occurrenceId, a.occurrenceId);
   const next = event(t, gps);
   assert.notEqual(next.eventId, a.eventId);
   assert.notEqual(next.occurrenceId, a.occurrenceId);
-  assert.equal(event(t, gps), null);
+  assert.ok(event(t, gps));
 });
 
-test('silence does not rearm; deactivation does', () => {
+test('silence does not clear; deactivation does', () => {
   const t = new AlarmTracker();
   const a = event(t, radar);
-  assert.equal(event(t, { ...radar, id: 4 }).event, 'silence');
-  assert.equal(event(t, radar), null);
+  const silent = event(t, { ...radar, id: 4 });
+  assert.equal(silent.event, 'silence');
+  assert.equal(silent.active, true);
+  assert.equal(silent.occurrenceId, a.occurrenceId);
   const d = event(t, { ...radar, id: 2 });
   assert.equal(d.active, false);
   assert.equal(d.occurrenceId, a.occurrenceId);
-  assert.equal(event(t, { ...radar, id: 2 }), null);
+  assert.equal(event(t, { ...radar, id: 2 }).active, false);
   assert.ok(event(t, radar));
 });
 
@@ -73,15 +75,23 @@ test('changed severity or text on an active ID is not hidden', () => {
   event(t, gps);
   assert.ok(event(t, { ...gps, severity: 2 }));
   assert.ok(event(t, { ...gps, severity: 2, alarmText: 'GPS unavailable' }));
-  assert.equal(event(t, { ...gps, severity: 2, alarmText: 'GPS unavailable' }), null);
+  assert.ok(event(t, { ...gps, severity: 2, alarmText: 'GPS unavailable' }));
 });
 
-test('long-outage rearm permits an activation without inventing a clearance', () => {
-  const t = new AlarmTracker();
-  event(t, gps);
-  t.rearm();
-  assert.ok(event(t, gps));
-  assert.equal(event(t, gps), null);
+test('regression: five radar zone activations with no clear or ack are all delivered', () => {
+  // Reproduce the observed GoFree sequence: the chartplotter's own history
+  // showed separate alarms, but the WebSocket sent activation events only.
+  let now = 0;
+  const t = new AlarmTracker({ now: () => now });
+  const events = [0, 9, 11, 16, 18].map(minutes => {
+    now = minutes * 60000;
+    return event(t, radar);
+  });
+  assert.equal(events.length, 5);
+  assert.ok(events.every(e => e.event === 'activate' && e.active === true));
+  assert.equal(new Set(events.map(e => e.eventId)).size, 5);
+  assert.equal(new Set(events.map(e => e.occurrenceId)).size, 5);
+  assert.equal(new Set(events.map(e => e.receivedAt)).size, 5);
 });
 
 test('unknown events/malformed alarm identifiers ignored; missing text uses previous/fallback', () => {
